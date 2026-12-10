@@ -67,6 +67,19 @@ PARAPHRASE_MODEL_PATH = _settings["paraphrase_model_path"]
 WPM_STD = 10
 AVG_WORD_LENGTH = 5
 
+
+def estimate_duration(n_chars: int, wpm: float, rhythm: str = "messaging") -> float:
+    """Instant duration estimate (seconds) for the UI slider/countdown label.
+
+    Pure arithmetic on the target WPM, not the engine: keystroke time from
+    AVG_WORD_LENGTH, padded by a per-rhythm pause ratio. wpm<=0 falls back to
+    DEFAULT_WPM; an unknown rhythm falls back to the messaging ratio.
+    """
+    target_wpm = float(wpm) if wpm and float(wpm) > 0 else float(DEFAULT_WPM)
+    ratio = UI_ESTIMATE_PAUSE_RATIO.get(rhythm, UI_ESTIMATE_PAUSE_RATIO["messaging"])
+    base_keystroke_time = 60.0 / (target_wpm * AVG_WORD_LENGTH)
+    return n_chars * base_keystroke_time * (1.0 + ratio)
+
 # Structural error-type mix (universal), from Dhakal et al. (CHI 2018, 136M
 # keystrokes): substitution (1.65%) > omission (0.8%) > insertion (0.67%);
 # transposition rarest. A rhythm's base_error_rate is split by these weights.

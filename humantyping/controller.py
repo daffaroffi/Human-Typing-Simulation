@@ -6,6 +6,7 @@ import unicodedata
 from typing import Callable
 
 from .typer import build_history
+from .config import estimate_duration
 
 _ASCII_MAP = {
     "—": "-", "–": "-", "‒": "-", "―": "-",
@@ -101,6 +102,11 @@ class TypingController:
         if self.on_state:
             self.on_state(state)
 
+    def _on_progress(self, d: dict) -> None:
+        """Forward a progress dict to on_progress (schema: state, pct, done, total, remaining_s)."""
+        if self.on_progress:
+            self.on_progress(d)
+
     def _blocked(self) -> bool:
         return self._pause.is_set() or (self._is_focused is not None and not self._is_focused())
 
@@ -121,14 +127,23 @@ class TypingController:
             time.sleep(min(remaining, 0.02))
 
     def _run(self, text, wpm, rhythm, layout, start_delay, focus_once, make_paraphraser, start_pos) -> None:
-        from pynput.keyboard import Controller, Key
-        from . import winutil
+        try:
+            from pynput.keyboard import Controller, Key
+        except ImportError:  # headless Linux: nothing to type into
+            self._set_state("idle")
+            return
+        try:
+            from . import winutil
+        except Exception:
+            winutil = None
 
         text = to_ascii(text)
         total = len(text)
         offset = min(int(max(0.0, min(1.0, start_pos)) * total), total)  # start position in the text
         effective = text[offset:]
         if not effective:
+            self._on_progress({"state": "idle", "pct": 0.0, "done": 0, "total": total,
+                               "remaining_s": 0.0})
             self._set_state("idle")
             return
 
@@ -140,6 +155,8 @@ class TypingController:
             _, history = build_history(effective, target_wpm=wpm, layout=layout, rhythm=rhythm,
                                        paraphraser=paraphraser)
         except ValueError:
+            self._on_progress({"state": "idle", "pct": 0.0, "done": 0, "total": total,
+                               "remaining_s": 0.0})
             self._set_state("idle")
             return
 
@@ -148,20 +165,28 @@ class TypingController:
         newline_shift = rhythm == "messaging"  # Shift+Enter avoids sending the message
 
         self._set_state("counting")
-        deadline = time.time() + max(0.0, start_delay)
-        while time.time() < deadline:
-            if self._cancel.is_set():
-                self._set_state("idle")
-                return
-            time.sleep(0.05)
+        # countdown: one progress event per second, cancelable between ticks
+        remaining = max(0.0, float(start_delay))
+        while remaining > 0 and not self._cancel.is_set():
+            self._on_progress({"state": "counting", "countdown": max(1, int(round(remaining))),
+                               "pct": 0.0, "done": 0, "total": total,
+                               "remaining_s": estimate_duration(total, wpm, rhythm)})
+            tick = min(1.0, remaining)
+            time.sleep(tick)
+            remaining -= tick
+        if self._cancel.is_set():
+            self._on_progress({"state": "idle", "pct": 0.0, "done": 0, "total": total,
+                               "remaining_s": 0.0})
+            self._set_state("idle")
+            return
         if focus_once:
             focus_once()
             time.sleep(0.15)
 
         self._set_state("typing")
-        if self.on_progress:
-            self.on_progress({"percent": 100.0 * offset / total if total else 0.0,
-                              "typed": offset, "total": total, "eta": total_time, "caret": offset})
+        self._on_progress({"state": "typing", "pct": 100.0 * offset / total if total else 0.0,
+                           "done": offset, "total": total, "remaining_s": total_time,
+                           "caret": offset})
 
         last_t = 0.0
         for t, action, current in history:
@@ -203,16 +228,24 @@ class TypingController:
                         winutil.send_char(ch)
 
             typed = offset + len(current)
-            if self.on_progress:
-                self.on_progress({
-                    "percent": 100.0 * typed / total if total else 100.0,
-                    "typed": typed,
-                    "total": total,
-                    "eta": max(0.0, total_time - t),
-                    "caret": min(typed, total),
-                })
+            self._on_progress({
+                "state": "typing",
+                "pct": 100.0 * typed / total if total else 100.0,
+                "done": typed,
+                "total": total,
+                "remaining_s": max(0.0, total_time - t),
+                "caret": min(typed, total),
+            })
             if self.on_sample and "TYPED" in action:
                 self.on_sample({"iki": delay, "error": _is_error(action),
                                 "typed": typed, "break": delay >= BREAK_THRESHOLD})
 
-        self._set_state("done" if not self._cancel.is_set() else "idle")
+        cancelled = self._cancel.is_set()
+        done = not cancelled
+        self._on_progress({"state": "done" if done else "idle",
+                           "pct": 100.0 if done else (100.0 * offset / total if total else 0.0),
+                           "done": offset + len(history[-1][2]) if history and done else offset,
+                           "total": total,
+                           "remaining_s": 0.0,
+                           "caret": min(offset + len(history[-1][2]), total) if history and done else offset})
+        self._set_state("done" if not cancelled else "idle")

@@ -20,7 +20,7 @@ except ImportError:  # Pillow missing: GUI stays importable for logic tests
 
 from . import config
 from .config import (WPM_MIN, WPM_MAX, RENDER_FPS, SEE_EVERY_CHARS,
-                     UI_ESTIMATE_PAUSE_RATIO)
+                     UI_ESTIMATE_PAUSE_RATIO, estimate_duration)
 from .controller import TypingController, to_ascii
 
 if os.name == "nt":
@@ -721,12 +721,17 @@ class App(tk.Tk):
         self._draw_progress(d)
 
     def _draw_progress(self, d):
-        self._caret = d["caret"]
-        self.pos_var.set(d["percent"])
-        eta = d["eta"]
-        eta_txt = f"{int(eta // 60)}m {int(eta % 60)}s" if eta >= 60 else f"{int(eta)}s"
-        self.progress_label.configure(
-            text=f"{d['percent']:.1f}%  ·  {d['typed']}/{d['total']} chs  ·  {eta_txt} left")
+        st = d.get("state", "")
+        if st == "counting":
+            n = d.get("countdown", 0)
+            self.progress_label.configure(
+                text=f"⏳ mulai dalam {n} dtk · perkiraan {format_duration(d.get('remaining_s', 0))}")
+            return
+        self._caret = d.get("caret", d.get("done", 0))
+        pct = d.get("pct", 0.0)
+        self.pos_var.set(pct)
+        self.progress_label.configure(text=format_progress(
+            pct, d.get("done", 0), d.get("total", 0), d.get("remaining_s", 0.0)))
         self._render_caret(self._caret)
 
     def _on_sample(self, d):
