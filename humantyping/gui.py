@@ -1,16 +1,32 @@
 import os
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-import winsound
-import pystray
-from PIL import Image, ImageDraw, ImageFont, ImageTk
+try:
+    import winsound
+except ImportError:  # non-Windows: Beep unavailable, sound stays a no-op
+    winsound = None
+try:
+    import pystray
+except ImportError:  # tray is optional on non-Windows dev environments
+    pystray = None
+try:
+    from PIL import Image, ImageDraw, ImageFont, ImageTk
+except ImportError:  # Pillow missing: GUI stays importable for logic tests
+    Image = ImageDraw = ImageFont = ImageTk = None
 
 from . import config
-from . import winutil
+from .config import (WPM_MIN, WPM_MAX, RENDER_FPS, SEE_EVERY_CHARS,
+                     UI_ESTIMATE_PAUSE_RATIO)
 from .controller import TypingController, to_ascii
+
+if os.name == "nt":
+    from . import winutil
+else:  # winutil is Windows-only (ctypes WinDLL); keep import-time safe on Linux
+    winutil = None
 
 UI_SCALE = 4
 GREEN = (58, 190, 110)
@@ -34,9 +50,42 @@ def load_font(px, bold=False):
 
 
 def play_toggle_sound(is_on):
+    if winsound is None:
+        return
     frequency = 2500 if is_on else 1200
     duration = 200 if is_on else 120
     threading.Thread(target=winsound.Beep, args=(frequency, duration), daemon=True).start()
+
+
+def estimate_duration(n_chars, wpm, rhythm):
+    """Instant duration estimate in seconds for the UI slider (no simulation).
+
+    base_keystroke_time = 60/(wpm*AVG_WORD_LENGTH) seconds per char, inflated
+    by the rhythm's pause share (config.UI_ESTIMATE_PAUSE_RATIO).
+    """
+    if not isinstance(wpm, (int, float)) or wpm <= 0:
+        wpm = config.DEFAULT_WPM
+    ratio = UI_ESTIMATE_PAUSE_RATIO.get(rhythm, UI_ESTIMATE_PAUSE_RATIO["messaging"])
+    return (n_chars / max(1, config.AVG_WORD_LENGTH)) * (60.0 / wpm) * (1.0 + ratio)
+
+
+def format_duration(seconds):
+    """Human duration: '3 m 42 dtk' style, or '0 dtk' when instant."""
+    seconds = max(0, int(round(seconds)))
+    if seconds < 60:
+        return f"{seconds} dtk"
+    m, s = divmod(seconds, 60)
+    h, m = divmod(m, 60)
+    return f"{h} j {m} m {s} dtk" if h else f"{m} m {s} dtk"
+
+
+def format_progress(pct, done, total, remaining_s):
+    """One progress string shape for every state: pct · done/total · eta."""
+    remaining = max(0, int(round(remaining_s)))
+    h, rem = divmod(remaining, 3600)
+    m, s = divmod(rem, 60)
+    clock = f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+    return f"{pct:.1f}% · {done}/{total} char · sisa {clock}"
 
 
 def tray_image(kind):
@@ -342,6 +391,10 @@ class App(tk.Tk):
         self._blink_on = True
         self._blinking = False
         self._caret = 0
+        self._shown_text = self.settings.get("text", "")
+        self._see_mark = 0
+        self._last_render = 0.0
+        self._pending_d = None
 
         try:
             self.iconbitmap(resource_path("appicon.ico"))
@@ -358,13 +411,16 @@ class App(tk.Tk):
             on_state=lambda st: self.after(0, lambda: self._on_state(st)),
         )
 
-        self.hotkey = winutil.RawInputHotkey()
-        self.hotkey.start()
-        self._rebind_hotkey(self.settings["hotkey"])
+        self.hotkey = None
+        if winutil is not None:
+            self.hotkey = winutil.RawInputHotkey()
+            self.hotkey.start()
+            self._rebind_hotkey(self.settings["hotkey"])
 
         self._build_ui()
         self._build_tray()
         self._refresh()
+        self._update_estimate()
 
         self.update_idletasks()
         self.minsize(self.winfo_reqwidth(), self.winfo_reqheight())
@@ -377,13 +433,42 @@ class App(tk.Tk):
         pad = ttk.Frame(self, padding=12)
         pad.pack(fill="both", expand=True)
 
-        self.text_view = tk.Text(pad, width=44, height=5, wrap="word",
+        self.text_view = tk.Text(pad, width=52, height=6, wrap="word",
                                  bg="#ffffff", relief="solid", bd=1, font=("Segoe UI", 10))
         self.text_view.pack(fill="both", expand=True)
         self.text_view.insert("1.0", self.settings.get("text", ""))
         self.text_view.tag_configure("caret", foreground="#d64545",
                                      font=("Segoe UI", 10, "bold"), underline=True)
+        self.text_view.bind("<KeyRelease>", lambda e: self._update_estimate())
 
+        # --- top control panel: WPM slider + rhythm + sound ---
+        top = ttk.Frame(pad)
+        top.pack(fill="x", pady=(10, 0))
+        top.columnconfigure(1, weight=1)
+
+        ttk.Label(top, text="WPM").grid(row=0, column=0, sticky="w")
+        wpm = float(self.settings.get("wpm") or config.DEFAULT_WPM)
+        wpm = min(max(wpm, float(WPM_MIN)), float(WPM_MAX))
+        self.wpm_var = tk.DoubleVar(value=wpm)
+        self.wpm_scale = ttk.Scale(top, from_=WPM_MIN, to=WPM_MAX, orient="horizontal",
+                                   variable=self.wpm_var, command=self._on_wpm_change)
+        self.wpm_scale.grid(row=0, column=1, sticky="ew", padx=(8, 8))
+        self.wpm_label = ttk.Label(top, text=f"{wpm:.0f}", width=4, anchor="e")
+        self.wpm_label.grid(row=0, column=2, sticky="e")
+
+        opts = ttk.Frame(pad)
+        opts.pack(fill="x", padx=(30, 0), pady=(6, 0))
+        ttk.Label(opts, text="Rhythm").pack(side="left")
+        self.rhythm_var = tk.StringVar(value=self.settings["rhythm"])
+        rc = ttk.Combobox(opts, textvariable=self.rhythm_var, values=sorted(config.RHYTHM_PRESETS),
+                          state="readonly", width=12)
+        rc.pack(side="left", padx=(8, 16))
+        rc.bind("<<ComboboxSelected>>", self._on_rhythm_change)
+        self.sound_var = tk.BooleanVar(value=bool(self.settings.get("sound", True)))
+        ttk.Checkbutton(opts, text="Sound", variable=self.sound_var,
+                        command=self._on_sound_change).pack(side="left")
+
+        # --- start position slider + live duration estimate ---
         self.pos_var = tk.DoubleVar(value=0.0)
         self.pos_scale = ttk.Scale(pad, from_=0, to=100, orient="horizontal",
                                    variable=self.pos_var, command=self._on_pos_change)
@@ -391,45 +476,90 @@ class App(tk.Tk):
         self.progress_label = ttk.Label(pad, text="", anchor="center")
         self.progress_label.pack(fill="x")
 
-        rhythm_row = ttk.Frame(pad)
-        rhythm_row.pack(fill="x", padx=(30,0), pady=(10, 0))
-        ttk.Label(rhythm_row, text="Rhythm").pack(side="left")
-        self.rhythm_var = tk.StringVar(value=self.settings["rhythm"])
-        rc = ttk.Combobox(rhythm_row, textvariable=self.rhythm_var, values=sorted(config.RHYTHM_PRESETS),
-                          state="readonly", width=12)
-        rc.pack(side="left", padx=(8, 0))
-        rc.bind("<<ComboboxSelected>>", self._on_rhythm_change)
+        # --- bottom: big start + stop ---
+        bottom = ttk.Frame(pad)
+        bottom.pack(fill="x", pady=(12, 0))
+        self.btn_action = RoundedButton(bottom, width=200, height=54, radius=22, command=self.on_action)
+        self.btn_action.pack(side="left", padx=(0, 8))
+        self.btn_cancel = RoundedButton(bottom, text="Stop", width=110, height=54, radius=22,
+                                        command=self.on_cancel)
+        self.btn_cancel.pack(side="left")
 
-        grid = ttk.Frame(pad)
-        grid.pack(pady=(12, 0))
-        self.btn_window = RoundedButton(grid, command=self.on_select_window)
-        self.btn_shortcut = RoundedButton(grid, command=self.on_set_shortcut)
-        self.btn_action = RoundedButton(grid, command=self.on_action)
-        self.btn_cancel = RoundedButton(grid, text="Stop / Cancel", command=self.on_cancel)
-        self.btn_window.grid(row=0, column=0, padx=6, pady=6)
-        self.btn_shortcut.grid(row=0, column=1, padx=6, pady=6)
-        self.btn_action.grid(row=1, column=0, padx=6, pady=6)
-        self.btn_cancel.grid(row=1, column=1, padx=6, pady=6)
+        tools = ttk.Frame(pad)
+        tools.pack(fill="x", padx=(30, 0), pady=(8, 0))
+        self.btn_window = RoundedButton(tools, width=150, height=36, radius=14, command=self.on_select_window)
+        self.btn_shortcut = RoundedButton(tools, width=150, height=36, radius=14, command=self.on_set_shortcut)
+        self.btn_window.pack(side="left", padx=(0, 8))
+        self.btn_shortcut.pack(side="left")
+
+    # --- control handlers ---
+    def _on_wpm_change(self, value):
+        try:
+            wpm = float(value)
+        except (TypeError, ValueError):
+            return
+        self.wpm_label.configure(text=f"{wpm:.0f}")
+        self.settings["wpm"] = round(wpm)
+        self._update_estimate()
+
+    def _save_wpm(self, event=None):
+        """Persist the slider value once the drag ends (not on every pixel)."""
+        self.save()
+
+    def _on_sound_change(self):
+        self.settings["sound"] = bool(self.sound_var.get())
+        self.save()
+
+    def _text_len(self):
+        if self.controller.is_running():
+            return len(self.settings.get("text", ""))
+        return len(self.text_view.get("1.0", "end-1c"))
+
+    def _update_estimate(self):
+        n = self._text_len()
+        if not n:
+            self.progress_label.configure(text="")
+            return
+        est = estimate_duration(n, self.wpm_var.get(), self.settings["rhythm"])
+        self.progress_label.configure(text=f"{n} char · perkiraan {format_duration(est)}")
 
     def _set_editing(self, editing):
         self.text_view.configure(state="normal")
         self.text_view.delete("1.0", "end")
         self.text_view.insert("1.0", self.settings.get("text", ""))
+        self._shown_text = self.settings.get("text", "")
         self.text_view.tag_remove("caret", "1.0", "end")
         if not editing:
             self.text_view.configure(state="disabled")
 
     def _render_text(self, caret):
+        """Full-text redraw fallback (state changes only, never per keystroke)."""
         text = self.settings.get("text", "")
         self.text_view.configure(state="normal")
         self.text_view.delete("1.0", "end")
         self.text_view.insert("1.0", text)
+        self._shown_text = text
         self.text_view.tag_remove("caret", "1.0", "end")
         if text and caret < len(text):
             start = self.text_view.index(f"1.0 + {caret} chars")
             self.text_view.tag_add("caret", start, f"{start} + 1 chars")
             self.text_view.see(start)
         self.text_view.configure(state="disabled")
+
+    def _render_caret(self, caret):
+        """Cheap move: only re-tag the caret char, no delete/insert of the text."""
+        text = self.settings.get("text", "")
+        if text != getattr(self, "_shown_text", None):
+            self._render_text(caret)
+            return
+        self.text_view.tag_remove("caret", "1.0", "end")
+        if not text or caret >= len(text):
+            return
+        start = self.text_view.index(f"1.0 + {caret} chars")
+        self.text_view.tag_add("caret", start, f"{start} + 1 chars")
+        if caret < self._see_mark or caret - self._see_mark >= SEE_EVERY_CHARS:
+            self.text_view.see(start)
+            self._see_mark = caret
 
     def _mark_position(self, char_index, text_len):
         self.text_view.tag_remove("caret", "1.0", "end")
@@ -445,8 +575,13 @@ class App(tk.Tk):
         n = len(text)
         char_index = int(float(value) / 100.0 * n)
         self._mark_position(char_index, n)
-        self.progress_label.configure(
-            text=f"start at {float(value):.0f}%  ·  char {char_index}/{n}" if n else "")
+        if n:
+            est = estimate_duration(n - char_index, self.wpm_var.get(), self.settings["rhythm"])
+            self.progress_label.configure(
+                text=f"start at {float(value):.0f}% · char {char_index}/{n} · "
+                     f"perkiraan {format_duration(est)}")
+        else:
+            self.progress_label.configure(text="")
 
     def _action_label(self):
         st = self.controller.state
@@ -455,7 +590,7 @@ class App(tk.Tk):
         if st == "paused":
             return "Resume"
         if st == "counting":
-            return "Starting..."
+            return "Get ready..."
         if st == "loading":
             return "Loading..."
         return "Start"
@@ -463,20 +598,28 @@ class App(tk.Tk):
     def _on_rhythm_change(self, event=None):
         self.settings["rhythm"] = self.rhythm_var.get()
         self.save()
+        self._update_estimate()
 
     def _refresh(self):
         self.btn_window.set_text(self._window_label())
-        self.btn_shortcut.set_text(winutil.format_hotkey(self.settings["hotkey"]))
+        self.btn_shortcut.set_text(self._hotkey_label())
         self.btn_action.set_text(self._action_label())
         if hasattr(self, "rhythm_var"):
             self.rhythm_var.set(self.settings["rhythm"])
         running = self.controller.is_running()
         self.btn_cancel.set_enabled(running)
         self.btn_window.set_enabled(not running)
+        self.btn_shortcut.set_enabled(not running)
 
     def _window_label(self):
         title = self.settings.get("window_title")
         return title[:18] if title else "Select Window"
+
+    def _hotkey_label(self):
+        if winutil is None:
+            return self.settings["hotkey"]
+        return winutil.format_hotkey(self.settings["hotkey"])
+
 
     def save(self):
         config.save_settings({k: v for k, v in self.settings.items()
@@ -515,6 +658,8 @@ class App(tk.Tk):
         self.controller.cancel()
 
     def on_select_window(self):
+        if winutil is None:
+            return
         picker = tk.Toplevel(self)
         picker.title("Select Window")
         picker.geometry("340x320")
@@ -544,6 +689,8 @@ class App(tk.Tk):
         ttk.Button(picker, text="Select", command=confirm).pack(pady=(0, 8))
 
     def on_set_shortcut(self):
+        if self.hotkey is None:
+            return
         self.btn_shortcut.set_text("Press keys...")
         self.hotkey.start_capture(lambda combo: self.after(0, lambda: self._apply_hotkey(combo)))
 
@@ -554,6 +701,8 @@ class App(tk.Tk):
         self._refresh()
 
     def _rebind_hotkey(self, hotkey):
+        if winutil is None or self.hotkey is None:
+            return
         parsed = winutil.parse_hotkey(hotkey)
         if parsed:
             self.hotkey.set_hotkey(parsed, lambda: self.after(0, self.on_action))
@@ -563,13 +712,22 @@ class App(tk.Tk):
 
     # --- controller callbacks (main thread) ---
     def _on_progress(self, d):
+        """Throttled progress render (~RENDER_FPS) — cheap caret moves, no full redraw."""
+        self._pending_d = d
+        now = time.monotonic()
+        if now - self._last_render < 1.0 / RENDER_FPS:
+            return
+        self._last_render = now
+        self._draw_progress(d)
+
+    def _draw_progress(self, d):
         self._caret = d["caret"]
         self.pos_var.set(d["percent"])
         eta = d["eta"]
         eta_txt = f"{int(eta // 60)}m {int(eta % 60)}s" if eta >= 60 else f"{int(eta)}s"
         self.progress_label.configure(
             text=f"{d['percent']:.1f}%  ·  {d['typed']}/{d['total']} chs  ·  {eta_txt} left")
-        self._render_text(self._caret)
+        self._render_caret(self._caret)
 
     def _on_sample(self, d):
         self.samples.append(d)
@@ -578,10 +736,33 @@ class App(tk.Tk):
         self._refresh()
         self._update_tray()
         self.pos_scale.state(["!disabled"] if st in ("idle", "done") else ["disabled"])
-        if st == "typing":
-            play_toggle_sound(True)
-        elif st in ("paused", "done", "idle"):
-            play_toggle_sound(False)
+        if st == "counting":
+            # Big 3-2-1 countdown instead of a static label; final flush of pending progress.
+            self._render_text(self._caret)
+            try:
+                delay = float(self.settings.get("start_delay", 0) or 0)
+            except (TypeError, ValueError):
+                delay = 0
+            n = len(self.settings.get("text", ""))
+            est = estimate_duration(n, self.settings.get("wpm") or config.DEFAULT_WPM,
+                                    self.settings.get("rhythm", "messaging"))
+            self.progress_label.configure(
+                text=f"countdown · perkiraan {format_duration(est)}")
+            self._refresh()
+        elif st in ("typing", "paused"):
+            d = getattr(self, "_pending_d", None)
+            if d is not None:
+                self._draw_progress(d)
+        elif st in ("done", "idle"):
+            d = getattr(self, "_pending_d", None)
+            if d is not None:
+                self._draw_progress(d)
+        sound_on = bool(self.settings.get("sound", True))
+        if sound_on:
+            if st == "typing":
+                play_toggle_sound(True)
+            elif st in ("paused", "done", "idle"):
+                play_toggle_sound(False)
         if st in ("done", "idle"):
             self._set_editing(True)
         if st == "typing" and not self._blinking:
@@ -590,6 +771,9 @@ class App(tk.Tk):
 
     # --- tray ---
     def _build_tray(self):
+        if pystray is None:
+            self.tray = None
+            return
         menu = pystray.Menu(
             pystray.MenuItem(lambda i: self._action_label(), lambda i: self.after(0, self.on_action), default=True),
             pystray.MenuItem(lambda i: "Show" if not self.window_visible else "Hide",

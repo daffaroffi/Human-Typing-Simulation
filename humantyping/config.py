@@ -1,3 +1,12 @@
+# --- UI (gui.py) ---
+WPM_MIN = 30
+WPM_MAX = 150
+RENDER_FPS = 10          # caret re-render cap (frames per second)
+SEE_EVERY_CHARS = 20     # scroll the caret into view at most this often
+# Rough share of total runtime spent in boundary pauses per rhythm, used only
+# for the instant duration estimate on the WPM slider (not the engine).
+UI_ESTIMATE_PAUSE_RATIO = {"messaging": 0.15, "writing": 0.45, "coding": 0.4}
+
 # Typing model configuration.
 # User-facing settings live in config.json; the research-derived model constants
 # stay here. See README for the config.json field specification.
@@ -16,6 +25,7 @@ SETTINGS_DEFAULTS = {
     "coding_indent": "tab",
     "paraphrase_model_path": "",
     "text": "",
+    "sound": True,
 }
 
 
