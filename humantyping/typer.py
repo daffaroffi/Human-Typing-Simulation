@@ -33,7 +33,7 @@ class TypingState:
     current_text: str = ""
     target_text: str = ""
     total_time: float = 0.0
-    history: list[tuple[float, str, str]] = field(default_factory=list)
+    history: list[tuple[float, str, int]] = field(default_factory=list)
     last_char_typed: str | None = None
     fatigue_multiplier: float = 1.0
     mental_cursor_pos: int = 0
@@ -76,7 +76,7 @@ class MarkovTyper:
         self.session_wpm = max(10, self.session_wpm)
         self.base_keystroke_time = 60 / (self.session_wpm * AVG_WORD_LENGTH)
 
-        self.state.history.append((0.0, f"INIT (WPM: {self.session_wpm:.1f})", ""))
+        self.state.history.append((0.0, f"INIT (WPM: {self.session_wpm:.1f})", 0))
 
     def _get_current_word_context(self) -> str | None:
         idx = self.state.mental_cursor_pos
@@ -266,7 +266,7 @@ class MarkovTyper:
                 self.state.total_time += dt
                 self.state.current_text = self.state.current_text[:-1]
 
-                event = (self.state.total_time, "BACKSPACE", self.state.current_text)
+                event = (self.state.total_time, "BACKSPACE", len(self.state.current_text))
                 self.state.history.append(event)
 
                 # Sync mental cursor immediately
@@ -298,7 +298,7 @@ class MarkovTyper:
             self.state.total_time += tabs * TIME_TAB
             self.state.current_text += ws
             self.state.last_char_typed = ws[-1]
-            event = (self.state.total_time, f"TAB_INDENT '{tabs}|{ws}'", self.state.current_text)
+            event = (self.state.total_time, f"TAB_INDENT '{tabs}|{ws}'", len(self.state.current_text))
             self.state.history.append(event)
             self.state.mental_cursor_pos += len(ws)
             return event
@@ -316,7 +316,7 @@ class MarkovTyper:
                 self.state.total_time += dt
                 self.state.current_text += word
                 self.state.last_char_typed = word[-1]
-                event = (self.state.total_time, f"TYPED_COMPLETE '{prefix}|{word}'", self.state.current_text)
+                event = (self.state.total_time, f"TYPED_COMPLETE '{prefix}|{word}'", len(self.state.current_text))
                 self.state.history.append(event)
                 self.state.mental_cursor_pos += len(word)
                 return event
@@ -330,7 +330,7 @@ class MarkovTyper:
             self.state.total_time += dt
             self.state.current_text += char_intended
             self.state.last_char_typed = char_intended
-            event = (self.state.total_time, f"TYPED '{char_intended}'", self.state.current_text)
+            event = (self.state.total_time, f"TYPED '{char_intended}'", len(self.state.current_text))
             self.state.history.append(event)
             self.state.mental_cursor_pos += 1
             return event
@@ -367,7 +367,7 @@ class MarkovTyper:
                     self.state.current_text += char_intended
 
                     self.state.last_char_typed = char_intended
-                    event = (self.state.total_time, f"TYPED_SWAP '{char_after}{char_intended}'", self.state.current_text)
+                    event = (self.state.total_time, f"TYPED_SWAP '{char_after}{char_intended}'", len(self.state.current_text))
                     self.state.history.append(event)
                     self.state.mental_cursor_pos += 2
                     return event
@@ -380,7 +380,7 @@ class MarkovTyper:
                 self.state.total_time += dt
                 self.state.current_text += char_after
                 self.state.last_char_typed = char_after
-                event = (self.state.total_time, f"TYPED_OMIT '{char_after}'", self.state.current_text)
+                event = (self.state.total_time, f"TYPED_OMIT '{char_after}'", len(self.state.current_text))
                 self.state.history.append(event)
                 self.state.mental_cursor_pos += 2  # both the skipped and placed char are consumed
                 return event
@@ -392,7 +392,7 @@ class MarkovTyper:
             self.state.total_time += dt
             self.state.current_text += extra
             self.state.last_char_typed = extra
-            event = (self.state.total_time, f"TYPED_INSERT '{extra}'", self.state.current_text)
+            event = (self.state.total_time, f"TYPED_INSERT '{extra}'", len(self.state.current_text))
             self.state.history.append(event)
             return event
 
@@ -405,7 +405,7 @@ class MarkovTyper:
             self.state.total_time += dt2
             self.state.current_text += char_intended
             self.state.last_char_typed = char_intended
-            event = (self.state.total_time, f"TYPED_DOUBLE '{char_intended}{char_intended}'", self.state.current_text)
+            event = (self.state.total_time, f"TYPED_DOUBLE '{char_intended}{char_intended}'", len(self.state.current_text))
             self.state.history.append(event)
             self.state.mental_cursor_pos += 1  # only the first copy is the intended letter
             return event
@@ -448,7 +448,7 @@ class MarkovTyper:
             self.state.total_time += dt
             self.state.current_text += wrong_char
             self.state.last_char_typed = wrong_char
-            event = (self.state.total_time, f"TYPED_ERROR '{wrong_char}'", self.state.current_text)
+            event = (self.state.total_time, f"TYPED_ERROR '{wrong_char}'", len(self.state.current_text))
             self.state.history.append(event)
             self.state.mental_cursor_pos += 1
         else:
@@ -457,7 +457,7 @@ class MarkovTyper:
             self.state.total_time += dt
             self.state.current_text += char_intended
             self.state.last_char_typed = char_intended
-            event = (self.state.total_time, f"TYPED '{char_intended}'", self.state.current_text)
+            event = (self.state.total_time, f"TYPED '{char_intended}'", len(self.state.current_text))
             self.state.history.append(event)
             self.state.mental_cursor_pos += 1
 
@@ -480,13 +480,13 @@ class MarkovTyper:
             if self.state.caret_pos > e + 1:
                 self.state.caret_pos -= 1
                 self.state.total_time += max(MIN_ARROW_TIME, np.random.normal(TIME_ARROW_MEAN, TIME_ARROW_STD))
-                event = (self.state.total_time, "ARROW_LEFT", ct)
+                event = (self.state.total_time, "ARROW_LEFT", len(ct))
             else:
                 self.state.total_time += max(MIN_BACKSPACE_TIME, np.random.normal(TIME_BACKSPACE_MEAN, TIME_BACKSPACE_STD))
                 self.state.current_text = ct[:e] + ct[e + 1:]
                 self.state.caret_pos = e
                 self.state.word_fix_phase = "type"
-                event = (self.state.total_time, "BACKSPACE", self.state.current_text)
+                event = (self.state.total_time, "BACKSPACE", len(self.state.current_text))
             self.state.history.append(event)
             return event
 
@@ -497,7 +497,7 @@ class MarkovTyper:
             self.state.caret_pos = e + 1
             self.state.last_char_typed = correct
             self.state.word_fix_phase = "return"
-            event = (self.state.total_time, f"TYPED '{correct}'", self.state.current_text)
+            event = (self.state.total_time, f"TYPED '{correct}'", len(self.state.current_text))
             self.state.history.append(event)
             return event
 
@@ -505,7 +505,7 @@ class MarkovTyper:
         if self.state.caret_pos < len(ct):
             self.state.caret_pos += 1
             self.state.total_time += max(MIN_ARROW_TIME, np.random.normal(TIME_ARROW_MEAN, TIME_ARROW_STD))
-            event = (self.state.total_time, "ARROW_RIGHT", ct)
+            event = (self.state.total_time, "ARROW_RIGHT", len(ct))
             self.state.history.append(event)
             return event
 
@@ -534,9 +534,10 @@ def _split_sentences(text: str) -> list[str]:
 
 def _emit_segment(history, seg, prefix, t_off, wpm, layout, rhythm):
     total, sub = MarkovTyper(seg, target_wpm=wpm, layout=layout, rhythm=rhythm).run()
+    plen = len(prefix)
     for st, action, cur in sub:
         if "INIT" not in action:
-            history.append((t_off + st, action, prefix + cur))
+            history.append((t_off + st, action, plen + len(cur)))
     return t_off + total
 
 
@@ -552,9 +553,10 @@ def _revision_keep(draft, target):
 
 def _emit_delete_to(history, draft, keep, prefix, t_off):
     t = t_off
+    plen = len(prefix)
     for k in range(len(draft) - 1, keep - 1, -1):
         t += TIME_BULK_BACKSPACE
-        history.append((t, "BACKSPACE", prefix + draft[:k]))
+        history.append((t, "BACKSPACE", plen + k))
     return t
 
 

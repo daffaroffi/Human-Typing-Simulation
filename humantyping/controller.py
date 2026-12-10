@@ -164,7 +164,7 @@ class TypingController:
                               "typed": offset, "total": total, "eta": total_time, "caret": offset})
 
         last_t = 0.0
-        for t, action, current in history:
+        for t, action, _len_or_text in history:
             if "INIT" in action:
                 continue
             if self._cancel.is_set():

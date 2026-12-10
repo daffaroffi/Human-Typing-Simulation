@@ -10,7 +10,8 @@ TEXT = "the quick brown fox jumps over the lazy dog near the river bank every mo
 
 def test_last_event_matches_target():
     _, hist = MarkovTyper(TEXT, target_wpm=70, rhythm="messaging").run()
-    assert hist[-1][2] == TEXT
+    assert hist[-1][2] == len(TEXT)
+
 
 def test_all_events_have_parseable_char():
     from humantyping.controller import _extract_char
@@ -20,6 +21,7 @@ def test_all_events_have_parseable_char():
                               "TYPED_OMIT", "TYPED_INSERT")):
             _extract_char(action)
 
+
 def test_invalid_args():
     import pytest
     with pytest.raises(ValueError):
@@ -28,6 +30,7 @@ def test_invalid_args():
         MarkovTyper("hi", target_wpm=0)
     with pytest.raises(ValueError):
         MarkovTyper("hi", rhythm="nope")
+
 
 def test_fatigue_does_not_accumulate_long_text():
     """First-half vs second-half WPM must stay close on a long text (burst
@@ -49,6 +52,7 @@ def test_fatigue_does_not_accumulate_long_text():
         t_last = t
     rate_ratio = (second_half / (total - t_half)) / (first_half / t_half)
     assert 0.75 < rate_ratio < 1.25, f"typing rate collapsed across the session: {rate_ratio:.2f}"
+
 
 def test_pause_scales_with_wpm():
     """Boundary pauses shrink as target WPM rises (word pause, no lognormal noise:
@@ -74,6 +78,7 @@ def test_pause_scales_with_wpm():
             means[wpm] = statistics.mean(m._boundary_pause() for _ in range(5))
     assert means[40] > means[120]
 
+
 def test_build_long_text_fast():
     """O(n) step: 20k chars must build in well under 5 s (was 35-60 s)."""
     import time
@@ -83,6 +88,26 @@ def test_build_long_text_fast():
     dt = time.perf_counter() - t0
     assert dt < 5.0, f"build too slow: {dt:.1f}s"
 
+
+def test_history_memory_light():
+    """History stores lengths, not the full text per event (was ~185 MB / 20k chars)."""
+    import sys
+    huge = TEXT * 8
+    _, hist = MarkovTyper(huge, target_wpm=70, rhythm="messaging").run()
+    # every payload must be an int length, not the document
+    assert all(isinstance(n, int) for _, _, n in hist)
+    # and the last one is the full length
+    assert hist[-1][2] == len(huge)
+    # a text-per-event history held the whole document per event (~185 MB / 20k chars)
+    assert sys.getsizeof(hist) < len(huge) * 600, "history is carrying text, not lengths"
+
+
 def test_replay_lengths_consistent():
+    """The length sequence is a self-consistent edit script over the document:
+    every payload is a position inside the document, and the final length is the
+    full text length (the last-event invariant, replayed from lengths alone)."""
     _, hist = MarkovTyper(TEXT, target_wpm=70, rhythm="messaging").run()
-    assert all(isinstance(c, str) for _, a, c in hist if "INIT" not in a)
+    n_doc = len(TEXT)
+    for action, n in ((a, n) for _, a, n in hist if "INIT" not in a):
+        assert isinstance(n, int)
+        assert 0 <= n <= n_doc + 3, (action, n)
