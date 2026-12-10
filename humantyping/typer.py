@@ -42,6 +42,8 @@ class TypingState:
     word_fix_phase: str = "seek"
     fluency_chars: int = 0
     burst_chars: int = 0
+    divergence_ptr: int = 0
+    seen_words: set = field(default_factory=set)
 
 
 class MarkovTyper:
@@ -107,8 +109,7 @@ class MarkovTyper:
         return self.target_text[i:j]
 
     def _word_seen_before(self, word: str) -> bool:
-        prefix = self.target_text[:self.state.mental_cursor_pos]
-        return word in re.findall(r'[A-Za-z_]\w*', prefix)
+        return word in self.state.seen_words
 
     def _transition_kind(self) -> str:
         """Classify the boundary being crossed, from the previous typed char."""
@@ -193,11 +194,17 @@ class MarkovTyper:
 
         # Calculate divergence point
         first_error_pos = len(self.target_text)
-        min_len = min(len(self.state.current_text), len(self.target_text))
-        for i in range(min_len):
-            if self.state.current_text[i] != self.target_text[i]:
-                first_error_pos = i
+        ct = self.state.current_text
+        min_len = min(len(ct), len(self.target_text))
+        i = self.state.divergence_ptr
+        if i > min_len:
+            i = 0
+        while i < min_len:
+            if ct[i] != self.target_text[i]:
                 break
+            i += 1
+        first_error_pos = i if i < min_len else len(self.target_text)
+        self.state.divergence_ptr = min(i, len(ct))
 
         # Also consider over-typing as an error
         if len(self.state.current_text) > len(self.target_text) and first_error_pos == len(self.target_text):
@@ -330,6 +337,8 @@ class MarkovTyper:
 
         self._update_fatigue()
         self.state.burst_chars += 1
+        if self._at_word_start():
+            self.state.seen_words.add(self._upcoming_word())
 
         # Thinking-then-fluent: a planning pause precedes a cleaner burst.
         if self._transition_kind() in ("sentence", "paragraph"):

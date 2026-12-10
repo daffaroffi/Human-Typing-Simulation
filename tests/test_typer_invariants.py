@@ -73,3 +73,16 @@ def test_pause_scales_with_wpm():
         with patch.object(np.random, "lognormal", return_value=1.0):
             means[wpm] = statistics.mean(m._boundary_pause() for _ in range(5))
     assert means[40] > means[120]
+
+def test_build_long_text_fast():
+    """O(n) step: 20k chars must build in well under 5 s (was 35-60 s)."""
+    import time
+    huge = TEXT * 8  # ~20.8k chars
+    t0 = time.perf_counter()
+    MarkovTyper(huge, target_wpm=70, rhythm="messaging").run()
+    dt = time.perf_counter() - t0
+    assert dt < 5.0, f"build too slow: {dt:.1f}s"
+
+def test_replay_lengths_consistent():
+    _, hist = MarkovTyper(TEXT, target_wpm=70, rhythm="messaging").run()
+    assert all(isinstance(c, str) for _, a, c in hist if "INIT" not in a)
