@@ -1,0 +1,7 @@
+# Optional: only needed for the writing-rhythm paraphrase feature.
+# Install with:  pip install -r requirements-paraphrase.txt
+transformers>=4.56.0
+torch>=2.8.0
+sentencepiece>=0.2.1
+tiktoken
+protobuf

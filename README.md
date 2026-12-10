@@ -41,6 +41,13 @@ pip install -r requirements.txt
 python main.py
 ```
 
+The base install is enough for typing. The optional writing-rhythm paraphrase
+feature needs heavy ML packages — install them separately only if you use it:
+
+```bash
+pip install -r requirements-paraphrase.txt
+```
+
 This launches the GUI. Set your text and options via **Config**, pick a target
 window with **Select Window** (or leave it on the current focus), then
 **Start**. You have `start_delay` seconds to focus the target before typing
@@ -81,6 +88,7 @@ research-derived model internals live in `humantyping/config.py`.
 | `graph_chars`                | number                                     | `120`          | How many recent characters the rhythm graph shows (20–2000).            | live    |
 | `coding_indent`              | `"tab"` \| `"none"`                        | `"tab"`        | Coding indentation: press Tab per level, or send nothing (let the IDE auto-indent). | live    |
 | `paraphrase_model_path`      | string                                     | `""`           | Folder with a local T5 paraphrase model (writing/messaging reformulation). Empty = off. | live    |
+| `sound`                      | boolean                                    | `true`         | Play the start/pause/done toggle sound (Windows Beep).                  | live    |
 
 All fields are **live** (take effect on the next run). Per-rhythm behaviour —
 error rate, correction style, and reformulation (paraphrase) rate — is **not**
@@ -101,8 +109,8 @@ files are loaded from a folder at runtime and are never bundled.
 2. In **Config → Paraphrase model**, browse to that folder and Save.
 3. Set the rhythm to `writing`.
 
-This requires `transformers`, `torch`, and `sentencepiece` (in `requirements.txt`;
-large downloads). If they're missing or the path is invalid, the feature is
+This requires `transformers`, `torch`, and `sentencepiece` (in
+`requirements-paraphrase.txt`; large downloads — not part of the base install). If they're missing or the path is invalid, the feature is
 silently skipped and writing behaves normally. Model loading happens on Start
 (the button shows "Loading…") on a background thread, so the UI stays responsive.
 
