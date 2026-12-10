@@ -112,9 +112,11 @@ TIME_DIRECT_ACCENT_PENALTY = 0.15
 TIME_COMPOSED_ACCENT_PENALTY = 0.4
 TIME_UPPERCASE_PENALTY = 0.2
 
-# Fatigue
-FATIGUE_FACTOR = 1.0005
-FATIGUE_CAP = 1.5  # Maximum fatigue multiplier
+# Burst fatigue: a typist drifts slightly slower across a long uninterrupted
+# burst and recovers at a planning pause. Bounded (never a permanent slow-down).
+FATIGUE_BURST_LEN = 80        # keystrokes in a burst before drift starts
+FATIGUE_BURST_FACTOR = 1.001  # drift per keystroke past the burst length
+FATIGUE_BURST_MAX = 1.15      # hard cap on the drift multiplier
 
 # Typing rhythm. Each preset carries the research-derived metrics for that
 # context, so switching rhythm switches the whole model — no manual tuning:

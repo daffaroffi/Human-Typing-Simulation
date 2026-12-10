@@ -14,7 +14,7 @@ from .config import (
     TIME_REACTION_MEAN, TIME_REACTION_STD, TIME_ARROW_MEAN, TIME_ARROW_STD,
     TIME_DIRECT_ACCENT_PENALTY, TIME_COMPOSED_ACCENT_PENALTY,
     TIME_UPPERCASE_PENALTY,
-    FATIGUE_FACTOR, FATIGUE_CAP,
+    FATIGUE_BURST_LEN, FATIGUE_BURST_FACTOR, FATIGUE_BURST_MAX,
     DRIFT_CORRECTION_PROB, COMPLEX_WORD_ERROR_MULT,
     COMMON_WORD_ERROR_MULT, COMPOSED_ACCENT_ERROR_MULT, PUNCTUATION_ERROR_MULT,
     FAR_KEY_PENALTY, FAR_KEY_THRESHOLD, CLOSE_KEY_THRESHOLD,
@@ -40,6 +40,7 @@ class TypingState:
     word_fix_pos: int | None = None
     word_fix_phase: str = "seek"
     fluency_chars: int = 0
+    burst_chars: int = 0
 
 
 class MarkovTyper:
@@ -127,6 +128,17 @@ class MarkovTyper:
             median, sigma = self.rhythm[f"{kind}_pause"]
             return median * np.random.lognormal(0.0, sigma)
         return 0.0
+
+    def _update_fatigue(self) -> None:
+        """Bounded burst fatigue: drift builds only past the burst length and is
+        wiped by a planning pause — never the permanent 1.5x slow-down."""
+        burst = self.state.burst_chars
+        if burst <= FATIGUE_BURST_LEN:
+            self.state.fatigue_multiplier = 1.0
+        else:
+            self.state.fatigue_multiplier = min(
+                FATIGUE_BURST_MAX,
+                self.state.fatigue_multiplier * FATIGUE_BURST_FACTOR)
 
     def _calculate_keystroke_time(self, char_to_type: str) -> float:
         keystroke_time = self.base_keystroke_time * self.state.fatigue_multiplier
@@ -302,7 +314,8 @@ class MarkovTyper:
 
         # If the character is not on our keyboard, type it literally (no error modeling)
         if not self.keyboard.has_key(char_intended) and char_intended != ' ':
-            self.state.fatigue_multiplier = min(FATIGUE_CAP, self.state.fatigue_multiplier * FATIGUE_FACTOR)
+            self._update_fatigue()
+            self.state.burst_chars += 1
             dt = self.base_keystroke_time * self.state.fatigue_multiplier
             dt = max(MIN_KEYSTROKE_TIME, dt * np.random.lognormal(-0.5 * KEYSTROKE_LOG_SIGMA ** 2, KEYSTROKE_LOG_SIGMA))
             self.state.total_time += dt
@@ -313,11 +326,14 @@ class MarkovTyper:
             self.state.mental_cursor_pos += 1
             return event
 
-        self.state.fatigue_multiplier = min(FATIGUE_CAP, self.state.fatigue_multiplier * FATIGUE_FACTOR)
+        self._update_fatigue()
+        self.state.burst_chars += 1
 
         # Thinking-then-fluent: a planning pause precedes a cleaner burst.
         if self._transition_kind() in ("sentence", "paragraph"):
             self.state.fluency_chars = FLUENCY_BURST_LEN
+            self.state.burst_chars = 0
+            self._update_fatigue()
         error_scale = 1.0
         if self.state.fluency_chars > 0:
             error_scale = self.rhythm["planning_fluency"]
