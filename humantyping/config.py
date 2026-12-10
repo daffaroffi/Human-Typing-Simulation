@@ -1,3 +1,12 @@
+# --- UI (gui.py) ---
+WPM_MIN = 30
+WPM_MAX = 150
+RENDER_FPS = 10          # caret re-render cap (frames per second)
+SEE_EVERY_CHARS = 20     # scroll the caret into view at most this often
+# Rough share of total runtime spent in boundary pauses per rhythm, used only
+# for the instant duration estimate on the WPM slider (not the engine).
+UI_ESTIMATE_PAUSE_RATIO = {"messaging": 0.15, "writing": 0.45, "coding": 0.4}
+
 # Typing model configuration.
 # User-facing settings live in config.json; the research-derived model constants
 # stay here. See README for the config.json field specification.
@@ -16,6 +25,7 @@ SETTINGS_DEFAULTS = {
     "coding_indent": "tab",
     "paraphrase_model_path": "",
     "text": "",
+    "sound": True,
 }
 
 
@@ -56,6 +66,19 @@ PARAPHRASE_MODEL_PATH = _settings["paraphrase_model_path"]
 # Average speed spread and word length
 WPM_STD = 10
 AVG_WORD_LENGTH = 5
+
+
+def estimate_duration(n_chars: int, wpm: float, rhythm: str = "messaging") -> float:
+    """Instant duration estimate (seconds) for the UI slider/countdown label.
+
+    Pure arithmetic on the target WPM, not the engine: keystroke time from
+    AVG_WORD_LENGTH, padded by a per-rhythm pause ratio. wpm<=0 falls back to
+    DEFAULT_WPM; an unknown rhythm falls back to the messaging ratio.
+    """
+    target_wpm = float(wpm) if wpm and float(wpm) > 0 else float(DEFAULT_WPM)
+    ratio = UI_ESTIMATE_PAUSE_RATIO.get(rhythm, UI_ESTIMATE_PAUSE_RATIO["messaging"])
+    base_keystroke_time = 60.0 / (target_wpm * AVG_WORD_LENGTH)
+    return n_chars * base_keystroke_time * (1.0 + ratio)
 
 # Structural error-type mix (universal), from Dhakal et al. (CHI 2018, 136M
 # keystrokes): substitution (1.65%) > omission (0.8%) > insertion (0.67%);
@@ -112,9 +135,16 @@ TIME_DIRECT_ACCENT_PENALTY = 0.15
 TIME_COMPOSED_ACCENT_PENALTY = 0.4
 TIME_UPPERCASE_PENALTY = 0.2
 
-# Fatigue
-FATIGUE_FACTOR = 1.0005
-FATIGUE_CAP = 1.5  # Maximum fatigue multiplier
+# Pauses scale with the requested speed: a 120-WPM typist does not keep a
+# 60-WPM typist's 0.22 s word pause. Exponent < 1 keeps pauses visible at speed.
+REFERENCE_WPM = 60.0
+PAUSE_WPM_EXPONENT = 0.6
+
+# Burst fatigue: a typist drifts slightly slower across a long uninterrupted
+# burst and recovers at a planning pause. Bounded (never a permanent slow-down).
+FATIGUE_BURST_LEN = 80        # keystrokes in a burst before drift starts
+FATIGUE_BURST_FACTOR = 1.001  # drift per keystroke past the burst length
+FATIGUE_BURST_MAX = 1.15      # hard cap on the drift multiplier
 
 # Typing rhythm. Each preset carries the research-derived metrics for that
 # context, so switching rhythm switches the whole model — no manual tuning:

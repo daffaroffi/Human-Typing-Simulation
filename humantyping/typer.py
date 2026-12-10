@@ -14,7 +14,8 @@ from .config import (
     TIME_REACTION_MEAN, TIME_REACTION_STD, TIME_ARROW_MEAN, TIME_ARROW_STD,
     TIME_DIRECT_ACCENT_PENALTY, TIME_COMPOSED_ACCENT_PENALTY,
     TIME_UPPERCASE_PENALTY,
-    FATIGUE_FACTOR, FATIGUE_CAP,
+    FATIGUE_BURST_LEN, FATIGUE_BURST_FACTOR, FATIGUE_BURST_MAX,
+    REFERENCE_WPM, PAUSE_WPM_EXPONENT,
     DRIFT_CORRECTION_PROB, COMPLEX_WORD_ERROR_MULT,
     COMMON_WORD_ERROR_MULT, COMPOSED_ACCENT_ERROR_MULT, PUNCTUATION_ERROR_MULT,
     FAR_KEY_PENALTY, FAR_KEY_THRESHOLD, CLOSE_KEY_THRESHOLD,
@@ -32,7 +33,7 @@ class TypingState:
     current_text: str = ""
     target_text: str = ""
     total_time: float = 0.0
-    history: list[tuple[float, str, str]] = field(default_factory=list)
+    history: list[tuple[float, str, int]] = field(default_factory=list)
     last_char_typed: str | None = None
     fatigue_multiplier: float = 1.0
     mental_cursor_pos: int = 0
@@ -40,6 +41,9 @@ class TypingState:
     word_fix_pos: int | None = None
     word_fix_phase: str = "seek"
     fluency_chars: int = 0
+    burst_chars: int = 0
+    divergence_ptr: int = 0
+    seen_words: set = field(default_factory=set)
 
 
 class MarkovTyper:
@@ -72,7 +76,7 @@ class MarkovTyper:
         self.session_wpm = max(10, self.session_wpm)
         self.base_keystroke_time = 60 / (self.session_wpm * AVG_WORD_LENGTH)
 
-        self.state.history.append((0.0, f"INIT (WPM: {self.session_wpm:.1f})", ""))
+        self.state.history.append((0.0, f"INIT (WPM: {self.session_wpm:.1f})", 0))
 
     def _get_current_word_context(self) -> str | None:
         idx = self.state.mental_cursor_pos
@@ -105,8 +109,7 @@ class MarkovTyper:
         return self.target_text[i:j]
 
     def _word_seen_before(self, word: str) -> bool:
-        prefix = self.target_text[:self.state.mental_cursor_pos]
-        return word in re.findall(r'[A-Za-z_]\w*', prefix)
+        return word in self.state.seen_words
 
     def _transition_kind(self) -> str:
         """Classify the boundary being crossed, from the previous typed char."""
@@ -125,8 +128,20 @@ class MarkovTyper:
         kind = self._transition_kind()
         if kind in ("word", "sentence", "paragraph"):
             median, sigma = self.rhythm[f"{kind}_pause"]
-            return median * np.random.lognormal(0.0, sigma)
+            scale = (REFERENCE_WPM / self.session_wpm) ** PAUSE_WPM_EXPONENT
+            return median * scale * np.random.lognormal(0.0, sigma)
         return 0.0
+
+    def _update_fatigue(self) -> None:
+        """Bounded burst fatigue: drift builds only past the burst length and is
+        wiped by a planning pause — never the permanent 1.5x slow-down."""
+        burst = self.state.burst_chars
+        if burst <= FATIGUE_BURST_LEN:
+            self.state.fatigue_multiplier = 1.0
+        else:
+            self.state.fatigue_multiplier = min(
+                FATIGUE_BURST_MAX,
+                self.state.fatigue_multiplier * FATIGUE_BURST_FACTOR)
 
     def _calculate_keystroke_time(self, char_to_type: str) -> float:
         keystroke_time = self.base_keystroke_time * self.state.fatigue_multiplier
@@ -179,11 +194,17 @@ class MarkovTyper:
 
         # Calculate divergence point
         first_error_pos = len(self.target_text)
-        min_len = min(len(self.state.current_text), len(self.target_text))
-        for i in range(min_len):
-            if self.state.current_text[i] != self.target_text[i]:
-                first_error_pos = i
+        ct = self.state.current_text
+        min_len = min(len(ct), len(self.target_text))
+        i = self.state.divergence_ptr
+        if i > min_len:
+            i = 0
+        while i < min_len:
+            if ct[i] != self.target_text[i]:
                 break
+            i += 1
+        first_error_pos = i if i < min_len else len(self.target_text)
+        self.state.divergence_ptr = min(i, len(ct))
 
         # Also consider over-typing as an error
         if len(self.state.current_text) > len(self.target_text) and first_error_pos == len(self.target_text):
@@ -245,7 +266,7 @@ class MarkovTyper:
                 self.state.total_time += dt
                 self.state.current_text = self.state.current_text[:-1]
 
-                event = (self.state.total_time, "BACKSPACE", self.state.current_text)
+                event = (self.state.total_time, "BACKSPACE", len(self.state.current_text))
                 self.state.history.append(event)
 
                 # Sync mental cursor immediately
@@ -277,7 +298,7 @@ class MarkovTyper:
             self.state.total_time += tabs * TIME_TAB
             self.state.current_text += ws
             self.state.last_char_typed = ws[-1]
-            event = (self.state.total_time, f"TAB_INDENT '{tabs}|{ws}'", self.state.current_text)
+            event = (self.state.total_time, f"TAB_INDENT '{tabs}|{ws}'", len(self.state.current_text))
             self.state.history.append(event)
             self.state.mental_cursor_pos += len(ws)
             return event
@@ -295,29 +316,35 @@ class MarkovTyper:
                 self.state.total_time += dt
                 self.state.current_text += word
                 self.state.last_char_typed = word[-1]
-                event = (self.state.total_time, f"TYPED_COMPLETE '{prefix}|{word}'", self.state.current_text)
+                event = (self.state.total_time, f"TYPED_COMPLETE '{prefix}|{word}'", len(self.state.current_text))
                 self.state.history.append(event)
                 self.state.mental_cursor_pos += len(word)
                 return event
 
         # If the character is not on our keyboard, type it literally (no error modeling)
         if not self.keyboard.has_key(char_intended) and char_intended != ' ':
-            self.state.fatigue_multiplier = min(FATIGUE_CAP, self.state.fatigue_multiplier * FATIGUE_FACTOR)
+            self._update_fatigue()
+            self.state.burst_chars += 1
             dt = self.base_keystroke_time * self.state.fatigue_multiplier
             dt = max(MIN_KEYSTROKE_TIME, dt * np.random.lognormal(-0.5 * KEYSTROKE_LOG_SIGMA ** 2, KEYSTROKE_LOG_SIGMA))
             self.state.total_time += dt
             self.state.current_text += char_intended
             self.state.last_char_typed = char_intended
-            event = (self.state.total_time, f"TYPED '{char_intended}'", self.state.current_text)
+            event = (self.state.total_time, f"TYPED '{char_intended}'", len(self.state.current_text))
             self.state.history.append(event)
             self.state.mental_cursor_pos += 1
             return event
 
-        self.state.fatigue_multiplier = min(FATIGUE_CAP, self.state.fatigue_multiplier * FATIGUE_FACTOR)
+        self._update_fatigue()
+        self.state.burst_chars += 1
+        if self._at_word_start():
+            self.state.seen_words.add(self._upcoming_word())
 
         # Thinking-then-fluent: a planning pause precedes a cleaner burst.
         if self._transition_kind() in ("sentence", "paragraph"):
             self.state.fluency_chars = FLUENCY_BURST_LEN
+            self.state.burst_chars = 0
+            self._update_fatigue()
         error_scale = 1.0
         if self.state.fluency_chars > 0:
             error_scale = self.rhythm["planning_fluency"]
@@ -340,7 +367,7 @@ class MarkovTyper:
                     self.state.current_text += char_intended
 
                     self.state.last_char_typed = char_intended
-                    event = (self.state.total_time, f"TYPED_SWAP '{char_after}{char_intended}'", self.state.current_text)
+                    event = (self.state.total_time, f"TYPED_SWAP '{char_after}{char_intended}'", len(self.state.current_text))
                     self.state.history.append(event)
                     self.state.mental_cursor_pos += 2
                     return event
@@ -353,7 +380,7 @@ class MarkovTyper:
                 self.state.total_time += dt
                 self.state.current_text += char_after
                 self.state.last_char_typed = char_after
-                event = (self.state.total_time, f"TYPED_OMIT '{char_after}'", self.state.current_text)
+                event = (self.state.total_time, f"TYPED_OMIT '{char_after}'", len(self.state.current_text))
                 self.state.history.append(event)
                 self.state.mental_cursor_pos += 2  # both the skipped and placed char are consumed
                 return event
@@ -365,7 +392,7 @@ class MarkovTyper:
             self.state.total_time += dt
             self.state.current_text += extra
             self.state.last_char_typed = extra
-            event = (self.state.total_time, f"TYPED_INSERT '{extra}'", self.state.current_text)
+            event = (self.state.total_time, f"TYPED_INSERT '{extra}'", len(self.state.current_text))
             self.state.history.append(event)
             return event
 
@@ -378,7 +405,7 @@ class MarkovTyper:
             self.state.total_time += dt2
             self.state.current_text += char_intended
             self.state.last_char_typed = char_intended
-            event = (self.state.total_time, f"TYPED_DOUBLE '{char_intended}{char_intended}'", self.state.current_text)
+            event = (self.state.total_time, f"TYPED_DOUBLE '{char_intended}{char_intended}'", len(self.state.current_text))
             self.state.history.append(event)
             self.state.mental_cursor_pos += 1  # only the first copy is the intended letter
             return event
@@ -421,7 +448,7 @@ class MarkovTyper:
             self.state.total_time += dt
             self.state.current_text += wrong_char
             self.state.last_char_typed = wrong_char
-            event = (self.state.total_time, f"TYPED_ERROR '{wrong_char}'", self.state.current_text)
+            event = (self.state.total_time, f"TYPED_ERROR '{wrong_char}'", len(self.state.current_text))
             self.state.history.append(event)
             self.state.mental_cursor_pos += 1
         else:
@@ -430,7 +457,7 @@ class MarkovTyper:
             self.state.total_time += dt
             self.state.current_text += char_intended
             self.state.last_char_typed = char_intended
-            event = (self.state.total_time, f"TYPED '{char_intended}'", self.state.current_text)
+            event = (self.state.total_time, f"TYPED '{char_intended}'", len(self.state.current_text))
             self.state.history.append(event)
             self.state.mental_cursor_pos += 1
 
@@ -453,13 +480,13 @@ class MarkovTyper:
             if self.state.caret_pos > e + 1:
                 self.state.caret_pos -= 1
                 self.state.total_time += max(MIN_ARROW_TIME, np.random.normal(TIME_ARROW_MEAN, TIME_ARROW_STD))
-                event = (self.state.total_time, "ARROW_LEFT", ct)
+                event = (self.state.total_time, "ARROW_LEFT", len(ct))
             else:
                 self.state.total_time += max(MIN_BACKSPACE_TIME, np.random.normal(TIME_BACKSPACE_MEAN, TIME_BACKSPACE_STD))
                 self.state.current_text = ct[:e] + ct[e + 1:]
                 self.state.caret_pos = e
                 self.state.word_fix_phase = "type"
-                event = (self.state.total_time, "BACKSPACE", self.state.current_text)
+                event = (self.state.total_time, "BACKSPACE", len(self.state.current_text))
             self.state.history.append(event)
             return event
 
@@ -470,7 +497,7 @@ class MarkovTyper:
             self.state.caret_pos = e + 1
             self.state.last_char_typed = correct
             self.state.word_fix_phase = "return"
-            event = (self.state.total_time, f"TYPED '{correct}'", self.state.current_text)
+            event = (self.state.total_time, f"TYPED '{correct}'", len(self.state.current_text))
             self.state.history.append(event)
             return event
 
@@ -478,7 +505,7 @@ class MarkovTyper:
         if self.state.caret_pos < len(ct):
             self.state.caret_pos += 1
             self.state.total_time += max(MIN_ARROW_TIME, np.random.normal(TIME_ARROW_MEAN, TIME_ARROW_STD))
-            event = (self.state.total_time, "ARROW_RIGHT", ct)
+            event = (self.state.total_time, "ARROW_RIGHT", len(ct))
             self.state.history.append(event)
             return event
 
@@ -507,9 +534,10 @@ def _split_sentences(text: str) -> list[str]:
 
 def _emit_segment(history, seg, prefix, t_off, wpm, layout, rhythm):
     total, sub = MarkovTyper(seg, target_wpm=wpm, layout=layout, rhythm=rhythm).run()
+    plen = len(prefix)
     for st, action, cur in sub:
         if "INIT" not in action:
-            history.append((t_off + st, action, prefix + cur))
+            history.append((t_off + st, action, plen + len(cur)))
     return t_off + total
 
 
@@ -525,9 +553,10 @@ def _revision_keep(draft, target):
 
 def _emit_delete_to(history, draft, keep, prefix, t_off):
     t = t_off
+    plen = len(prefix)
     for k in range(len(draft) - 1, keep - 1, -1):
         t += TIME_BULK_BACKSPACE
-        history.append((t, "BACKSPACE", prefix + draft[:k]))
+        history.append((t, "BACKSPACE", plen + k))
     return t
 
 
