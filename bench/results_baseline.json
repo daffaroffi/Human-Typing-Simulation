@@ -1,0 +1,69 @@
+{
+  "2k_messaging": {
+    "chars": 1975,
+    "build_cpu_s": 0.574,
+    "typing_s": 601.3,
+    "effective_wpm": 39.4
+  },
+  "2k_writing": {
+    "chars": 1975,
+    "build_cpu_s": 0.582,
+    "typing_s": 592.5,
+    "effective_wpm": 40.0
+  },
+  "20k_messaging": {
+    "chars": 19750,
+    "build_cpu_s": 42.337,
+    "typing_s": 5204.8,
+    "effective_wpm": 45.5
+  },
+  "short_174ch_messaging": {
+    "chars": 237,
+    "build_cpu_s": 0.013,
+    "typing_s": 53.4,
+    "effective_wpm": 53.3
+  },
+  "20k_memory": {
+    "build_cpu_s": 60.5,
+    "peak_mb": 224
+  },
+  "sanity_events": {
+    "messaging": {
+      "INIT": 1,
+      "TYPED": 1988,
+      "TYPED_ERROR": 49,
+      "BACKSPACE": 123,
+      "TYPED_DOUBLE": 14,
+      "TYPED_OMIT": 15,
+      "TYPED_INSERT": 8,
+      "TYPED_SWAP": 5,
+      "ARROW_LEFT": 5,
+      "ARROW_RIGHT": 5
+    },
+    "writing": {
+      "INIT": 1,
+      "TYPED": 1986,
+      "TYPED_ERROR": 43,
+      "ARROW_LEFT": 21,
+      "BACKSPACE": 97,
+      "ARROW_RIGHT": 21,
+      "TYPED_OMIT": 14,
+      "TYPED_INSERT": 13,
+      "TYPED_DOUBLE": 5,
+      "TYPED_SWAP": 3
+    },
+    "coding": {
+      "INIT": 1,
+      "TYPED": 1769,
+      "TYPED_OMIT": 27,
+      "BACKSPACE": 131,
+      "TYPED_ERROR": 63,
+      "TYPED_SWAP": 7,
+      "TYPED_INSERT": 5,
+      "TYPED_COMPLETE": 42,
+      "ARROW_LEFT": 29,
+      "ARROW_RIGHT": 29,
+      "TYPED_DOUBLE": 3
+    }
+  }
+}
