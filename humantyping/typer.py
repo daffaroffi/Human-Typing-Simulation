@@ -15,6 +15,7 @@ from .config import (
     TIME_DIRECT_ACCENT_PENALTY, TIME_COMPOSED_ACCENT_PENALTY,
     TIME_UPPERCASE_PENALTY,
     FATIGUE_BURST_LEN, FATIGUE_BURST_FACTOR, FATIGUE_BURST_MAX,
+    REFERENCE_WPM, PAUSE_WPM_EXPONENT,
     DRIFT_CORRECTION_PROB, COMPLEX_WORD_ERROR_MULT,
     COMMON_WORD_ERROR_MULT, COMPOSED_ACCENT_ERROR_MULT, PUNCTUATION_ERROR_MULT,
     FAR_KEY_PENALTY, FAR_KEY_THRESHOLD, CLOSE_KEY_THRESHOLD,
@@ -126,7 +127,8 @@ class MarkovTyper:
         kind = self._transition_kind()
         if kind in ("word", "sentence", "paragraph"):
             median, sigma = self.rhythm[f"{kind}_pause"]
-            return median * np.random.lognormal(0.0, sigma)
+            scale = (REFERENCE_WPM / self.session_wpm) ** PAUSE_WPM_EXPONENT
+            return median * scale * np.random.lognormal(0.0, sigma)
         return 0.0
 
     def _update_fatigue(self) -> None:

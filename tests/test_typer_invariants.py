@@ -49,3 +49,27 @@ def test_fatigue_does_not_accumulate_long_text():
         t_last = t
     rate_ratio = (second_half / (total - t_half)) / (first_half / t_half)
     assert 0.75 < rate_ratio < 1.25, f"typing rate collapsed across the session: {rate_ratio:.2f}"
+
+def test_pause_scales_with_wpm():
+    """Boundary pauses shrink as target WPM rises (word pause, no lognormal noise:
+    compare means over many draws via session_wpm seed stability is hard — use the
+    deterministic scale factor instead)."""
+    from humantyping.config import REFERENCE_WPM, PAUSE_WPM_EXPONENT
+    for wpm in (40, 60, 120):
+        scale = (REFERENCE_WPM / wpm) ** PAUSE_WPM_EXPONENT
+        if wpm < REFERENCE_WPM:
+            assert scale > 1.0
+        elif wpm > REFERENCE_WPM:
+            assert scale < 1.0
+    # and _boundary_pause applies it
+    import statistics
+    from unittest.mock import patch
+    import numpy as np
+    means = {}
+    for wpm in (40, 120):
+        m = MarkovTyper("the cat sat on the mat. " * 5, target_wpm=wpm, rhythm="messaging")
+        m.state.last_char_typed = " "
+        m.state.current_text = "x." + " "
+        with patch.object(np.random, "lognormal", return_value=1.0):
+            means[wpm] = statistics.mean(m._boundary_pause() for _ in range(5))
+    assert means[40] > means[120]

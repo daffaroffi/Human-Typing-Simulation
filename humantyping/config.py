@@ -112,6 +112,11 @@ TIME_DIRECT_ACCENT_PENALTY = 0.15
 TIME_COMPOSED_ACCENT_PENALTY = 0.4
 TIME_UPPERCASE_PENALTY = 0.2
 
+# Pauses scale with the requested speed: a 120-WPM typist does not keep a
+# 60-WPM typist's 0.22 s word pause. Exponent < 1 keeps pauses visible at speed.
+REFERENCE_WPM = 60.0
+PAUSE_WPM_EXPONENT = 0.6
+
 # Burst fatigue: a typist drifts slightly slower across a long uninterrupted
 # burst and recovers at a planning pause. Bounded (never a permanent slow-down).
 FATIGUE_BURST_LEN = 80        # keystrokes in a burst before drift starts
